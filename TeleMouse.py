@@ -1,3 +1,4 @@
+import os
 import threading
 import time
 
@@ -38,7 +39,8 @@ class Container:
 
 
 class TeleMouse:
-    def __init__(self, cam_scaling: float = 0.8):
+    def __init__(self, cam_scaling: float = 0.8, *, on_processing_toggled=None):
+        self.on_processing_toggled = on_processing_toggled
         self.scaling = cam_scaling
         self.mp_hands = mp.solutions.hands
         self.hands = self.mp_hands.Hands(max_num_hands=2, min_detection_confidence=0.85, min_tracking_confidence=0.95)
@@ -95,6 +97,8 @@ class TeleMouse:
 
     def toggle_processing(self) -> None:
         self.react_to_gestures = not self.react_to_gestures
+        if self.on_processing_toggled is not None:
+            self.on_processing_toggled()
 
 
     def set_camera_state(self, state: bool) -> None:
@@ -152,20 +156,42 @@ class TeleMouse:
         return "Right" if handedness == "Left" else "Left"
 
     def __start_controller(self) -> None:
+        profile = os.getenv("TELEMOUSE_PROFILE") == "1"
+        samples = []
+        previous_update = None
+        last_pause_gesture = 0.0
+        previous_cursor_gestures = {}
+        cursor_owner = None
         while True:
             if self.cap is None:
+                previous_cursor_gestures.clear()
+                cursor_owner = None
+                actions.reset_mouse_motion()
                 time.sleep(1)
                 continue
 
+            if profile:
+                read_start = time.perf_counter()
             ret, frame = self.cap.read()
+            if profile:
+                read_end = time.perf_counter()
             if not ret or frame is None:
+                previous_cursor_gestures.clear()
+                cursor_owner = None
+                actions.reset_mouse_motion()
                 time.sleep(0.5)
                 continue
 
             frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             frame.flags.writeable = False
+            if profile:
+                inference_start = time.perf_counter()
             results = self.hands.process(frame_rgb)
+            if profile:
+                inference_end = time.perf_counter()
 
+            cursor_gestures = {}
+            pause_gesture_visible = False
             if results.multi_hand_landmarks:
                 for idx, hand_landmarks in enumerate(results.multi_hand_landmarks):
                     handedness = results.multi_handedness[idx].classification[0].label
@@ -174,6 +200,8 @@ class TeleMouse:
                         continue
 
                     self.gesture = self.recognize_gesture(hand_landmarks, handedness)
+                    if self.gesture is self.disable_gesture:
+                        pause_gesture_visible = True
 
                     # getting the previous gesture for the needed hand
                     prev_gesture = self.prev_gestures.get(handedness)
@@ -197,11 +225,43 @@ class TeleMouse:
                                 # It will be checked wheter the gesture has a drop func or not
                                 prev_gesture.drop()
 
-                            if self.gesture.allow_mouse_movement:
-                                actions.move_mouse(prev_hand_landmarks, hand_landmarks)
+                        if self.gesture.allow_mouse_movement:
+                            cursor_gestures[handedness] = self.gesture
 
                     self.prev_gestures.set(handedness, self.gesture)
                     self.prev_hand_landmarks.set(handedness, hand_landmarks)
+
+            if pause_gesture_visible:
+                last_pause_gesture = time.monotonic()
+            elif (self.prev_gestures.get("Right") is self.disable_gesture
+                  and time.monotonic() - last_pause_gesture >= 0.25):
+                self.prev_gestures.set("Right", None)
+
+            if not self.react_to_gestures:
+                cursor_gestures.clear()
+            started = [hand for hand, gesture in cursor_gestures.items()
+                       if previous_cursor_gestures.get(hand) is not gesture]
+            candidates = started or cursor_gestures
+            if cursor_owner not in candidates:
+                # Simultaneous starts with no current owner favor left-hand tab selection.
+                cursor_owner = next((hand for hand in ("Left", "Right") if hand in candidates), None)
+                actions.reset_mouse_motion()
+            previous_cursor_gestures = cursor_gestures
+            if cursor_owner is not None:
+                actions.move_mouse(self.prev_hand_landmarks.get(cursor_owner))
+            if cursor_owner is None:
+                previous_update = None
+            elif profile:
+                now = time.perf_counter()
+                if previous_update is not None:
+                    samples.append((read_end - read_start, inference_end - inference_start,
+                                    now - previous_update))
+                previous_update = now
+                if len(samples) == 120:
+                    for name, values in zip(("capture", "inference", "cursor update"), zip(*samples)):
+                        ordered = sorted(value * 1000 for value in values)
+                        print(f"{name}: median {ordered[60]:.1f} ms, p95 {ordered[113]:.1f} ms")
+                    samples.clear()
 
 
 

@@ -16,4 +16,4 @@ offset_y = screen_size[1] // 3 # to move the mouse lower, so you don't have to r
 offset_x = 0 #screen_size[0] // 3
 sensitivity = [2, 2]
 scroll_sensitivity = [2, 1]
-move_threshold = 1
+move_threshold = 0

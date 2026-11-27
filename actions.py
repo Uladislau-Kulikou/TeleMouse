@@ -14,43 +14,49 @@ click_lock = False
 lock_time = 0
 
 
-def move_mouse(prev_hand_landmarks, hand_landmarks):
-    global click_lock
+previous_palm = None
+target = None
+last_output = None
 
-    if not prev_hand_landmarks:
-        return
 
+def reset_mouse_motion():
+    global previous_palm
+    previous_palm = None
+    filter_x.reset()
+    filter_y.reset()
+
+
+def move_mouse(hand_landmarks):
+    global click_lock, previous_palm, target, last_output
     if click_lock:
-        if time.time() - lock_time > 0.15:
-            click_lock = False
-        else:
+        if time.monotonic() - lock_time < 0.15:
+            reset_mouse_motion()
             return
+        click_lock = False
 
-    cursor = hand_landmarks.landmark[9]
-    prev_cursor = prev_hand_landmarks.landmark[9]
-
-    delta_x = -(cursor.x - prev_cursor.x) * (g.screen_size[0] + g.offset_x) * g.sensitivity[0]
-    delta_y = (cursor.y - prev_cursor.y) * (g.screen_size[1] + g.offset_y) * g.sensitivity[1]
-
-    if abs(delta_x) < g.move_threshold:
-        delta_x = 0.0
-    if abs(delta_y) < g.move_threshold:
-        delta_y = 0.0
-
-    if delta_x == 0.0 and delta_y == 0.0:
+    middle_mcp = hand_landmarks.landmark[9]
+    palm = (middle_mcp.x, middle_mcp.y)
+    position = mouse.position
+    t = time.perf_counter()
+    if previous_palm is None or position != last_output:
+        # Re-anchor after tracking loss, external mouse movement or OS clipping.
+        reset_mouse_motion()
+        previous_palm = palm
+        target = last_output = position
+        filter_x.filter(position[0], t)
+        filter_y.filter(position[1], t)
         return
 
-    start_x, start_y = mouse.position
+    dx = (previous_palm[0] - palm[0]) * (g.screen_size[0] + g.offset_x) * g.sensitivity[0]
+    dy = (palm[1] - previous_palm[1]) * (g.screen_size[1] + g.offset_y) * g.sensitivity[1]
+    if dx * dx + dy * dy >= g.move_threshold ** 2:
+        target = (target[0] + dx, target[1] + dy)
+        previous_palm = palm
 
-    raw_x = start_x + delta_x
-    raw_y = start_y + delta_y
-
-    t = time.time()
-    smooth_x = filter_x.filter(raw_x, t)
-    smooth_y = filter_y.filter(raw_y, t)
-
-    mouse.position = (smooth_x, smooth_y)
-
+    output = (round(filter_x.filter(target[0], t)), round(filter_y.filter(target[1], t)))
+    if output != position:
+        mouse.position = output
+    last_output = output
 
 
 def set_volume(prev_hand_landmarks, hand_landmarks):
@@ -87,7 +93,7 @@ def __volume_down():
 def mouse_down(but: Button):
     global click_lock, lock_time
     click_lock = True
-    lock_time = time.time()
+    lock_time = time.monotonic()
     mouse.press(but)
 
 

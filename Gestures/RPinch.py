@@ -11,4 +11,5 @@ class RPinchGesture(Gesture):
         distance = self.distance_3d(thumb_tip, middle_tip)
         comparing_line = self.distance_3d(hand_landmarks.landmark[5], hand_landmarks.landmark[9])
         relative_distance = distance / comparing_line
-        return relative_distance < 1.7 and handedness == self.hand
+        print(relative_distance)
+        return relative_distance < 3 and handedness == self.hand
