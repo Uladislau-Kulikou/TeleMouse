@@ -48,7 +48,8 @@ async def handler(websocket, on_processing_toggled):
         if command == 'init':
             print("Initializing TeleMouse")
             if tmouse is None:
-                tmouse = TeleMouse(on_processing_toggled=on_processing_toggled)
+                tmouse = TeleMouse(cam_scaling=value / 100 if 0 < value <= 100 else 0.8,
+                                   on_processing_toggled=on_processing_toggled)
             await websocket.send("INITIALIZED")
             await websocket.send(processing_state_message())
 

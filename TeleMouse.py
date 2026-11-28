@@ -41,11 +41,13 @@ class Container:
 class TeleMouse:
     def __init__(self, cam_scaling: float = 0.8, *, on_processing_toggled=None):
         self.on_processing_toggled = on_processing_toggled
-        self.scaling = cam_scaling
         self.mp_hands = mp.solutions.hands
         self.hands = self.mp_hands.Hands(max_num_hands=2, min_detection_confidence=0.85, min_tracking_confidence=0.95)
-        self.cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-        self.set_camera(self.scaling)
+        self.camera_lock = threading.Lock()
+        self.camera_ready = threading.Event()
+        self.cap = None
+        self.scaling = cam_scaling
+        self.set_camera_state(True)
 
         self._controller_thread = None
 
@@ -85,10 +87,18 @@ class TeleMouse:
 
 
     def set_camera(self, scale) -> None:
+        with self.camera_lock:
+            if scale == self.scaling:
+                return
+            self.scaling = scale
+            if self.cap is not None:
+                self._configure_camera()
+
+    def _configure_camera(self):
         max_height = 1080
         max_width = 1920
-        height = int(max_height * scale)
-        width = int(max_width * scale)
+        height = int(max_height * self.scaling)
+        width = int(max_width * self.scaling)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         self.cap.set(cv2.CAP_PROP_FPS, 60)
@@ -102,13 +112,15 @@ class TeleMouse:
 
 
     def set_camera_state(self, state: bool) -> None:
-        """Frees the camera"""
-        if not state:
-            self.cap.release()
-            self.cap = None
-        else:
-            self.cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-            self.set_camera(self.scaling)
+        with self.camera_lock:
+            if state and self.cap is None:
+                self.cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+                self._configure_camera()
+                self.camera_ready.set()
+            elif not state and self.cap is not None:
+                self.camera_ready.clear()
+                self.cap.release()
+                self.cap = None
 
 
     def recognize_gesture(self, hand_landmarks, handedness) -> Gesture:
@@ -163,16 +175,18 @@ class TeleMouse:
         previous_cursor_gestures = {}
         cursor_owner = None
         while True:
-            if self.cap is None:
+            if not self.camera_ready.is_set():
                 previous_cursor_gestures.clear()
                 cursor_owner = None
                 actions.reset_mouse_motion()
-                time.sleep(1)
-                continue
+                self.camera_ready.wait()
 
             if profile:
                 read_start = time.perf_counter()
-            ret, frame = self.cap.read()
+            with self.camera_lock:
+                if self.cap is None:
+                    continue
+                ret, frame = self.cap.read()
             if profile:
                 read_end = time.perf_counter()
             if not ret or frame is None:
