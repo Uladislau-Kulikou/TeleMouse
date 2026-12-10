@@ -9,7 +9,7 @@ def build_exe(clean: bool):
     venv_path = "venv"
     python_bin = os.path.join(venv_path, "Scripts", "python.exe")
     libs = ['opencv-python',
-            'mediapipe==0.10.14',
+            'mediapipe==0.10.21',
             'attrs',
             'pynput',
             'PyInstaller',

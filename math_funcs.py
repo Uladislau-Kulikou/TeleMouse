@@ -46,7 +46,7 @@ class OneEuroFilter:
 
 
 
-def is_facing_camera(hand_landmarks, hand: str, max_angle_deg: float = 40) -> bool:
+def is_facing_camera(hand_landmarks, hand: str, max_angle_deg: float = 60) -> bool:
     wrist = (hand_landmarks.landmark[0].x,
              hand_landmarks.landmark[0].y,
              hand_landmarks.landmark[0].z)

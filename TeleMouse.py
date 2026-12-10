@@ -123,7 +123,7 @@ class TeleMouse:
                 self.cap = None
 
 
-    def recognize_gesture(self, hand_landmarks, handedness) -> Gesture:
+    def recognize_gesture(self, hand_landmarks, handedness, world_points=None) -> Gesture:
         lm = hand_landmarks
         bent_fingers = set()
         for tip, pip in FINGER_TIPS.items():
@@ -137,7 +137,7 @@ class TeleMouse:
         elif self.scroll_gesture.match(bent_fingers, handedness):
             return self.scroll_gesture
 
-        elif self.disable_gesture.match(bent_fingers, handedness):
+        elif self.disable_gesture.match(bent_fingers, handedness, world_points):
             return self.disable_gesture
 
         elif self.alt_tab_gesture.match(bent_fingers, handedness):
@@ -171,7 +171,6 @@ class TeleMouse:
         profile = os.getenv("TELEMOUSE_PROFILE") == "1"
         samples = []
         previous_update = None
-        last_pause_gesture = 0.0
         previous_cursor_gestures = {}
         cursor_owner = None
         while True:
@@ -179,6 +178,7 @@ class TeleMouse:
                 previous_cursor_gestures.clear()
                 cursor_owner = None
                 actions.reset_mouse_motion()
+                self.disable_gesture.reset_hold()
                 self.camera_ready.wait()
 
             if profile:
@@ -193,6 +193,7 @@ class TeleMouse:
                 previous_cursor_gestures.clear()
                 cursor_owner = None
                 actions.reset_mouse_motion()
+                self.disable_gesture.update_hold(False, time.monotonic())
                 time.sleep(0.5)
                 continue
 
@@ -204,80 +205,75 @@ class TeleMouse:
             if profile:
                 inference_end = time.perf_counter()
 
-            cursor_gestures = {}
-            pause_gesture_visible = False
-            if results.multi_hand_landmarks:
-                for idx, hand_landmarks in enumerate(results.multi_hand_landmarks):
-                    handedness = results.multi_handedness[idx].classification[0].label
-                    handedness = self.flip_handedness(handedness)
-                    if not is_facing_camera(hand_landmarks, handedness):
-                        continue
-
-                    self.gesture = self.recognize_gesture(hand_landmarks, handedness)
-                    if self.gesture is self.disable_gesture:
-                        pause_gesture_visible = True
-
-                    # getting the previous gesture for the needed hand
-                    prev_gesture = self.prev_gestures.get(handedness)
-                    prev_hand_landmarks = self.prev_hand_landmarks.get(handedness)
-
-                    # Print the gesture if it was changed
-                    if self.gesture != prev_gesture:
-                        print(self.gesture, handedness)
-
-                    # Checking if the users shows the `disable gesture`
-                    if self.gesture == self.disable_gesture != prev_gesture:
-                        self.disable_gesture.action()
-
-                    elif self.react_to_gestures:
-                        # Prevents one-shot gestures from acting every frame (letting the continuous ones pass)
-                        if self.gesture.is_continuous or (self.gesture != prev_gesture):
-                            self.gesture.action(prev_hand_landmarks, hand_landmarks)
-
-                        if prev_gesture: # Prevents an error on the first frame
-                            if self.gesture != prev_gesture:
-                                # It will be checked wheter the gesture has a drop func or not
-                                prev_gesture.drop()
-
-                        if self.gesture.allow_mouse_movement:
-                            cursor_gestures[handedness] = self.gesture
-
-                    self.prev_gestures.set(handedness, self.gesture)
-                    self.prev_hand_landmarks.set(handedness, hand_landmarks)
-
-            if pause_gesture_visible:
-                last_pause_gesture = time.monotonic()
-            elif (self.prev_gestures.get("Right") is self.disable_gesture
-                  and time.monotonic() - last_pause_gesture >= 0.25):
-                self.prev_gestures.set("Right", None)
-
-            if not self.react_to_gestures:
-                cursor_gestures.clear()
-            started = [hand for hand, gesture in cursor_gestures.items()
-                       if previous_cursor_gestures.get(hand) is not gesture]
-            candidates = started or cursor_gestures
-            if cursor_owner not in candidates:
-                # Simultaneous starts with no current owner favor left-hand tab selection.
-                cursor_owner = next((hand for hand in ("Left", "Right") if hand in candidates), None)
-                actions.reset_mouse_motion()
+            cursor_gestures = self._process_hands(results)
+            cursor_owner = self._move_cursor(cursor_gestures, previous_cursor_gestures, cursor_owner)
             previous_cursor_gestures = cursor_gestures
-            if cursor_owner is not None:
-                actions.move_mouse(self.prev_hand_landmarks.get(cursor_owner))
             if cursor_owner is None:
                 previous_update = None
             elif profile:
                 now = time.perf_counter()
                 if previous_update is not None:
-                    samples.append((read_end - read_start, inference_end - inference_start,
-                                    now - previous_update))
+                    samples.append((read_end - read_start, inference_end - inference_start, now - previous_update))
                 previous_update = now
                 if len(samples) == 120:
-                    for name, values in zip(("capture", "inference", "cursor update"), zip(*samples)):
-                        ordered = sorted(value * 1000 for value in values)
-                        print(f"{name}: median {ordered[60]:.1f} ms, p95 {ordered[113]:.1f} ms")
+                    self._report_timings(samples)
                     samples.clear()
 
+    def _process_hands(self, results):
+        cursor_gestures = {}
+        pause_visible = False
+        for index, landmarks in enumerate(results.multi_hand_landmarks or ()):
+            label = results.multi_handedness[index].classification[0].label
+            hand = self.flip_handedness(label)
+            if not is_facing_camera(landmarks, hand):
+                continue
 
+            world_hands = results.multi_hand_world_landmarks
+            points = world_hands[index].landmark if world_hands and index < len(world_hands) else None
+            gesture = self.recognize_gesture(landmarks, hand, points)
+            self._apply_gesture(hand, gesture, landmarks)
+            if gesture is self.disable_gesture:
+                pause_visible = True
+            if self.react_to_gestures and gesture.allow_mouse_movement:
+                cursor_gestures[hand] = gesture
+
+        self.disable_gesture.update_hold(pause_visible, time.monotonic())
+        if not self.react_to_gestures:
+            cursor_gestures.clear()
+        return cursor_gestures
+
+    def _apply_gesture(self, hand, gesture, landmarks):
+        self.gesture = gesture
+        previous = self.prev_gestures.get(hand)
+        changed = gesture != previous
+        if changed:
+            print(gesture, hand)
+
+        if self.react_to_gestures:
+            if gesture is not self.disable_gesture and (gesture.is_continuous or changed):
+                gesture.action(self.prev_hand_landmarks.get(hand), landmarks)
+            if changed and previous:
+                previous.drop()
+
+        self.prev_gestures.set(hand, gesture)
+        self.prev_hand_landmarks.set(hand, landmarks)
+
+    def _move_cursor(self, gestures, previous_gestures, owner):
+        started = [hand for hand, gesture in gestures.items() if previous_gestures.get(hand) is not gesture]
+        candidates = started or gestures
+        if owner not in candidates:
+            # Left wins simultaneous starts for tab selection.
+            owner = next((hand for hand in ("Left", "Right") if hand in candidates), None)
+            actions.reset_mouse_motion()
+        if owner is not None:
+            actions.move_mouse(self.prev_hand_landmarks.get(owner))
+        return owner
+
+    @staticmethod
+    def _report_timings(samples):
+        for name, values in zip(("capture", "inference", "cursor update"), zip(*samples)):
+            ordered = sorted(value * 1000 for value in values)
+            print(f"{name}: median {ordered[60]:.1f} ms, p95 {ordered[113]:.1f} ms")
 
     def launch(self):
         if self._controller_thread and self._controller_thread.is_alive():
