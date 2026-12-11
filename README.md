@@ -7,7 +7,7 @@ It’s especially useful in situations where using a physical mouse is inconveni
 
 ---
 ## Demo
-[![Watch the video](https://img.youtube.com/vi/HN2IxtF_E9U/0.jpg)]([https://www.youtube.com/watch?v=PBKw3ugpbB4](https://youtu.be/HN2IxtF_E9U))
+[![Watch the TeleMouse demo on YouTube](https://img.youtube.com/vi/HN2IxtF_E9U/0.jpg)](https://www.youtube.com/watch?v=HN2IxtF_E9U)
 ---
 
 ## Features
